@@ -9,34 +9,36 @@ const Type = enum {
     replace,
 };
 
-const Mutater = struct {
-    val: ?u8,
-    src: ?u8, // only for replace
-    typ: Type,
-    allocator: std.mem.Allocator,
+const Mutater = union(enum) {
+    number: u8,
+    mul: u8,
+    div: u8,
+    backspace,
+    oct,
+    replace: struct { src: u8, dst: u8 },
 
-    fn mutate(self: Mutater, data: *std.ArrayList(u8)) !void {
-        switch (self.typ) {
-            .number => {
+    fn mutate(self: Mutater, allocator: std.mem.Allocator, data: *std.ArrayList(u8)) !void {
+        switch (self) {
+            .number => |value| {
                 if (data.items.len == 1 and data.items[0] == '0') {
-                    data.items[0] = self.val.?;
+                    data.items[0] = value;
                 } else {
-                    try data.append(self.allocator, self.val.?);
+                    try data.append(allocator, value);
                 }
             },
-            .mul => {
-                const val = try std.fmt.parseInt(i64, data.items, 10) * (self.val.? - '0');
+            .mul => |value| {
+                const val = try std.fmt.parseInt(i64, data.items, 10) * (value - '0');
                 var buf: [128]u8 = undefined;
                 const result = try std.mem.print(&buf, "{d}", .{val});
 
-                try self.resetData(data, result);
+                try self.resetData(allocator, data, result);
             },
-            .div => {
-                const val: i64 = @divFloor(try std.fmt.parseInt(i64, data.items, 10), self.val.? - '0');
+            .div => |value| {
+                const val: i64 = @divFloor(try std.fmt.parseInt(i64, data.items, 10), value - '0');
                 var buf: [128]u8 = undefined;
                 const result = try std.mem.print(&buf, "{d}", .{val});
 
-                try self.resetData(data, result);
+                try self.resetData(allocator, data, result);
             },
             .backspace => {
                 if (data.items.len == 1) {
@@ -50,23 +52,21 @@ const Mutater = struct {
                 var buf: [128]u8 = undefined;
                 const result = try std.mem.print(&buf, "{o}", .{val});
 
-                try self.resetData(data, result);
+                try self.resetData(allocator, data, result);
             },
-            .replace => {
+            .replace => |r| {
                 for (data.items) |*c| {
-                    if (c.* == self.src.?) {
-                        c.* = self.val.?;
+                    if (c.* == r.src) {
+                        c.* = r.dst;
                     }
                 }
             },
         }
     }
 
-    fn resetData(self: Mutater, data: *std.ArrayList(u8), val: []const u8) !void {
-        data.deinit(self.allocator);
-        var q: std.ArrayList(u8) = .empty;
-        try q.appendSlice(self.allocator, val);
-        data.* = q;
+    fn resetData(_: Mutater, allocator: std.mem.Allocator, data: *std.ArrayList(u8), val: []const u8) !void {
+        data.clearAndFree(allocator);
+        try data.appendSlice(allocator, val);
     }
 };
 
@@ -82,28 +82,28 @@ pub fn main(init: std.process.Init) !void {
     var it = std.mem.splitScalar(u8, content, ' ');
     while (it.next()) |seg| {
         if (std.mem.find(u8, seg, "->")) |idx| {
-            try mutaters.append(allocator, Mutater{ .val = seg[idx + 2], .src = seg[idx - 1], .allocator = allocator, .typ = .replace });
+            try mutaters.append(allocator, .{ .replace = .{ .src = seg[idx - 1], .dst = seg[idx + 2] } });
             continue;
         }
         if (std.mem.find(u8, seg, "bksp")) |_| {
-            try mutaters.append(allocator, Mutater{ .val = null, .src = null, .allocator = allocator, .typ = .backspace });
+            try mutaters.append(allocator, .{ .backspace = {} });
             continue;
         }
         if (std.mem.find(u8, seg, "oct")) |_| {
-            try mutaters.append(allocator, Mutater{ .val = null, .src = null, .allocator = allocator, .typ = .oct });
+            try mutaters.append(allocator, .{ .oct = {} });
             continue;
         }
         if (std.mem.find(u8, seg, "*")) |idx| {
-            try mutaters.append(allocator, Mutater{ .val = seg[idx + 1], .src = null, .allocator = allocator, .typ = .mul });
+            try mutaters.append(allocator, .{ .mul = seg[idx + 1] });
             continue;
         }
         if (std.mem.find(u8, seg, "/")) |idx| {
-            try mutaters.append(allocator, Mutater{ .val = seg[idx + 1], .src = null, .allocator = allocator, .typ = .div });
+            try mutaters.append(allocator, .{ .div = seg[idx + 1] });
             continue;
         }
 
         // number
-        try mutaters.append(allocator, Mutater{ .val = seg[1], .src = null, .allocator = allocator, .typ = .number });
+        try mutaters.append(allocator, .{ .number = seg[1] });
     }
 
     try part1(allocator, mutaters);
@@ -118,16 +118,16 @@ fn part1(allocator: std.mem.Allocator, mutaters: std.ArrayList(Mutater)) !void {
         var result: std.ArrayList(u8) = .empty;
         defer result.deinit(allocator);
         try result.appendSlice(allocator, &.{'0'});
-        try m1.mutate(&result);
+        try m1.mutate(allocator, &result);
 
         for (mutaters.items) |m2| {
             var result2 = try result.clone(allocator);
             defer result2.deinit(allocator);
-            try m2.mutate(&result2);
+            try m2.mutate(allocator, &result2);
             for (mutaters.items) |m3| {
                 var result3 = try result2.clone(allocator);
                 defer result3.deinit(allocator);
-                try m3.mutate(&result3);
+                try m3.mutate(allocator, &result3);
 
                 const val = try std.fmt.parseInt(i64, result3.items, 10);
                 try results.put(allocator, val, {});
@@ -158,7 +158,7 @@ fn part2(allocator: std.mem.Allocator, mutaters: std.ArrayList(Mutater)) !void {
     gop.value_ptr.* = .empty;
 
     while (true) {
-        const old_size = map.size;
+        const old_size = map.count();
 
         // Update map
         const keys = try allocator.alloc(i64, map.count());
@@ -186,7 +186,7 @@ fn part2(allocator: std.mem.Allocator, mutaters: std.ArrayList(Mutater)) !void {
             }
         }
 
-        if (old_size == map.size) {
+        if (old_size == map.count()) {
             break;
         }
     }
@@ -204,6 +204,6 @@ fn callMutate(allocator: std.mem.Allocator, m: Mutater, input: i64) !i64 {
     var data: std.ArrayList(u8) = .empty;
     defer data.deinit(allocator);
     try data.appendSlice(allocator, try std.mem.print(&buf, "{d}", .{input}));
-    try m.mutate(&data);
+    try m.mutate(allocator, &data);
     return try std.fmt.parseInt(i64, data.items, 10);
 }
