@@ -144,42 +144,66 @@ fn part1(allocator: std.mem.Allocator, mutaters: std.ArrayList(Mutater)) !void {
 }
 
 fn part2(allocator: std.mem.Allocator, mutaters: std.ArrayList(Mutater)) !void {
-    var results: std.AutoHashMapUnmanaged(i64, void) = .empty;
-    defer results.deinit(allocator);
+    const Inner = std.AutoHashMapUnmanaged(usize, i64);
+    const Outer = std.AutoHashMapUnmanaged(i64, Inner);
 
-    var data: std.ArrayList(u8) = .empty;
-    defer data.deinit(allocator);
-    try data.appendSlice(allocator, &.{'0'});
+    var map: Outer = .empty;
+    defer {
+        var it = map.valueIterator();
+        while (it.next()) |inner| inner.deinit(allocator);
+        map.deinit(allocator);
+    }
 
-    try callMutaters(allocator, &results, mutaters, data, mutaters.items.len);
+    const gop = try map.getOrPut(allocator, 0);
+    gop.value_ptr.* = .empty;
+
+    while (true) {
+        const old_size = map.size;
+
+        // Update map
+        const keys = try allocator.alloc(i64, map.count());
+        defer allocator.free(keys);
+        var it = map.keyIterator();
+        for (keys) |*k| k.* = it.next().?.*;
+
+        for (keys) |k| {
+            for (mutaters.items, 0..) |m, i| {
+                const inner = map.getPtr(k).?;
+                if (inner.contains(i)) {
+                    continue;
+                }
+                const nval = try callMutate(allocator, m, k);
+                if (nval > 9999) {
+                    continue;
+                }
+
+                // cache the mutated value
+                try inner.put(allocator, i, nval);
+
+                // add the new value to the outer map if not exists
+                const gop2 = try map.getOrPut(allocator, nval);
+                if (!gop2.found_existing) gop2.value_ptr.* = .empty;
+            }
+        }
+
+        if (old_size == map.size) {
+            break;
+        }
+    }
+
     var sum: i64 = 0;
-    var it = results.keyIterator();
+    var it = map.keyIterator();
     while (it.next()) |v| {
         sum += v.*;
     }
     std.debug.print("{any}\n", .{sum});
 }
 
-fn callMutaters(allocator: std.mem.Allocator, set: *std.AutoHashMapUnmanaged(i64, void), mutaters: std.ArrayList(Mutater), data: std.ArrayList(u8), remain: usize) !void {
-    if (remain == 0) {
-        const val = try std.fmt.parseInt(i64, data.items, 10);
-        try set.put(allocator, val, {});
-        return;
-    }
-
-    for (mutaters.items) |m| {
-        var data_clone = try data.clone(allocator);
-        defer data_clone.deinit(allocator);
-
-        var data_clone2 = try data.clone(allocator);
-        defer data_clone2.deinit(allocator);
-
-        try m.mutate(&data_clone);
-
-        if (data_clone.items.len > 4) {
-            try callMutaters(allocator, set, mutaters, data_clone2, remain - 1);
-        } else {
-            try callMutaters(allocator, set, mutaters, data_clone, remain - 1);
-        }
-    }
+fn callMutate(allocator: std.mem.Allocator, m: Mutater, input: i64) !i64 {
+    var buf: [128]u8 = undefined;
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(allocator);
+    try data.appendSlice(allocator, try std.mem.print(&buf, "{d}", .{input}));
+    try m.mutate(&data);
+    return try std.fmt.parseInt(i64, data.items, 10);
 }
