@@ -1,15 +1,18 @@
 const std = @import("std");
 
 pub fn main(init: std.process.Init) !void {
+    try part1(init);
+    try part2(init);
+}
+
+fn part1(init: std.process.Init) !void {
     const io = init.io;
     const allocator = init.gpa;
 
     const file = try std.Io.Dir.cwd().openFile(io, "input.txt", .{});
     defer file.close(io);
-
     var buf: [64]u8 = undefined;
     var reader = file.reader(io, &buf);
-
     var graph: std.AutoHashMapUnmanaged(struct { u64, u64 }, void) = .empty;
     defer graph.deinit(allocator);
     while (try reader.interface.takeDelimiter('\n')) |line| {
@@ -91,6 +94,43 @@ pub fn main(init: std.process.Init) !void {
     while (it.next()) |e| {
         if (e.value_ptr.* == 4) {
             std.debug.print("{d}\n", .{e.key_ptr.*});
+        }
+    }
+}
+
+const Graph = std.AutoHashMapUnmanaged(u64, std.AutoHashMapUnmanaged(u64, void));
+const VertexInfo = std.AutoHashMapUnmanaged(u64, struct { count: u64, axis: ?struct { u64, u64 } });
+
+fn part2(init: std.process.Init) !void {
+    const io = init.io;
+    const allocator = init.gpa;
+
+    const file = try std.Io.Dir.cwd().openFile(io, "input.txt", .{});
+    defer file.close(io);
+    var buf: [64]u8 = undefined;
+    var reader = file.reader(io, &buf);
+    var graph: Graph = .empty;
+    defer {
+        var it = graph.valueIterator();
+        while (it.next()) |inner| {
+            inner.deinit(allocator);
+        }
+        graph.deinit(allocator);
+    }
+    var vertex_info: VertexInfo = .empty;
+    defer vertex_info.deinit(allocator);
+    while (try reader.interface.takeDelimiter('\n')) |line| {
+        const parts = std.mem.cutScalar(u8, line, '-').?;
+        const v1 = try std.fmt.parseInt(u64, parts.@"0", 10);
+        var it = std.mem.splitScalar(u8, parts.@"1", ',');
+        while (it.next()) |v| {
+            const v2 = try std.fmt.parseInt(u64, v, 10);
+
+            // edge: v1->v2
+            try (try graph.getOrPutValue(allocator, v1, .empty)).value_ptr.put(allocator, v2, {});
+            try (try graph.getOrPutValue(allocator, v2, .empty)).value_ptr.put(allocator, v1, {});
+            (try vertex_info.getOrPutValue(allocator, v1, .{ .count = 0, .axis = null })).value_ptr.count += 1;
+            (try vertex_info.getOrPutValue(allocator, v2, .{ .count = 0, .axis = null })).value_ptr.count += 1;
         }
     }
 }
