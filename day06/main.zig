@@ -99,7 +99,7 @@ fn part1(init: std.process.Init) !void {
 }
 
 const Graph = std.AutoHashMapUnmanaged(u64, std.AutoHashMapUnmanaged(u64, void));
-const VertexInfo = std.AutoHashMapUnmanaged(u64, struct { count: u64, axis: ?struct { u64, u64 } });
+const Distance = std.AutoHashMapUnmanaged(u64, u64);
 
 fn part2(init: std.process.Init) !void {
     const io = init.io;
@@ -117,8 +117,6 @@ fn part2(init: std.process.Init) !void {
         }
         graph.deinit(allocator);
     }
-    var vertex_info: VertexInfo = .empty;
-    defer vertex_info.deinit(allocator);
     while (try reader.interface.takeDelimiter('\n')) |line| {
         const parts = std.mem.cutScalar(u8, line, '-').?;
         const v1 = try std.fmt.parseInt(u64, parts.@"0", 10);
@@ -129,8 +127,62 @@ fn part2(init: std.process.Init) !void {
             // edge: v1->v2
             try (try graph.getOrPutValue(allocator, v1, .empty)).value_ptr.put(allocator, v2, {});
             try (try graph.getOrPutValue(allocator, v2, .empty)).value_ptr.put(allocator, v1, {});
-            (try vertex_info.getOrPutValue(allocator, v1, .{ .count = 0, .axis = null })).value_ptr.count += 1;
-            (try vertex_info.getOrPutValue(allocator, v2, .{ .count = 0, .axis = null })).value_ptr.count += 1;
+        }
+    }
+
+    // Calculate the distance from ID 1, 2, 3 to 2026
+    var dists: [3]usize = undefined;
+    const tgt = 2026;
+    for (1..4) |id| {
+        var dist: Distance = .empty;
+        defer dist.deinit(allocator);
+        var wl: std.ArrayList(usize) = .empty;
+        defer wl.deinit(allocator);
+        try wl.append(allocator, id);
+
+        var distance: u64 = 0;
+        while (dist.get(tgt) == null) {
+            distance += 1;
+            var new_wl: std.ArrayList(usize) = .empty;
+            defer new_wl.deinit(allocator);
+            for (wl.items) |source_id| {
+                const target_ids = graph.get(source_id) orelse continue;
+                var it = target_ids.iterator();
+                while (it.next()) |target| {
+                    const target_id = target.key_ptr.*;
+                    if (dist.get(target_id) != null) {
+                        continue;
+                    }
+                    try dist.put(allocator, target_id, distance);
+                    try new_wl.append(allocator, target_id);
+                }
+            }
+            wl.clearAndFree(allocator);
+            try wl.appendSlice(allocator, new_wl.items);
+        }
+
+        dists[id - 1] = dist.get(tgt).?;
+    }
+
+    const distance = struct {
+        const point = struct { usize, usize };
+        fn f(p1: point, p2: point) usize {
+            return @max(p1.@"0", p2.@"0") - @min(p1.@"0", p2.@"0") + @max(p1.@"1", p2.@"1") - @min(p1.@"1", p2.@"1");
+        }
+    }.f;
+
+    for (0..graph.count()) |x| {
+        for (0..graph.count()) |y| {
+            if (distance(.{ x, y }, .{ 47, 30 }) != 29) {
+                continue;
+            }
+            if (distance(.{ x, y }, .{ 29, 59 }) != 18) {
+                continue;
+            }
+            if (distance(.{ x, y }, .{ 56, 35 }) != 33) {
+                continue;
+            }
+            std.debug.print("{d}, {d}\n", .{ x, y });
         }
     }
 }
