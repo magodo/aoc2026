@@ -130,59 +130,90 @@ fn part2(init: std.process.Init) !void {
         }
     }
 
-    // Calculate the distance from ID 1, 2, 3 to 2026
-    var dists: [3]usize = undefined;
-    const tgt = 2026;
-    for (1..4) |id| {
-        var dist: Distance = .empty;
-        defer dist.deinit(allocator);
-        var wl: std.ArrayList(usize) = .empty;
-        defer wl.deinit(allocator);
-        try wl.append(allocator, id);
+    // Find two adjacent corners (A and B) to form the grid.
+    // Given the distance between the above corners is L, for any point dA to A and dB to B, its axis is:
+    // x = (dA-dB+L) / 2
+    // y = (dA+dB-L) / 2
 
-        var distance: u64 = 0;
-        while (dist.get(tgt) == null) {
-            distance += 1;
-            var new_wl: std.ArrayList(usize) = .empty;
-            defer new_wl.deinit(allocator);
-            for (wl.items) |source_id| {
-                const target_ids = graph.get(source_id) orelse continue;
-                var it = target_ids.iterator();
-                while (it.next()) |target| {
-                    const target_id = target.key_ptr.*;
-                    if (dist.get(target_id) != null) {
-                        continue;
-                    }
-                    try dist.put(allocator, target_id, distance);
-                    try new_wl.append(allocator, target_id);
-                }
-            }
-            wl.clearAndFree(allocator);
-            try wl.appendSlice(allocator, new_wl.items);
+    var it = graph.iterator();
+    const id_a = while (it.next()) |e| {
+        if (e.value_ptr.*.count() == 2) {
+            break e.key_ptr.*;
         }
+    } else return error.NotFound;
 
-        dists[id - 1] = dist.get(tgt).?;
+    var id_a_it = graph.get(id_a).?.iterator();
+    var id_next = id_a_it.next().?.key_ptr.*;
+    var visited: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer visited.deinit(allocator);
+    try visited.put(allocator, id_a, {});
+    while (graph.get(id_next).?.count() != 2) {
+        try visited.put(allocator, id_next, {});
+        var iit = graph.get(id_next).?.iterator();
+        id_next = while (iit.next()) |inner| {
+            const id = inner.key_ptr.*;
+            if (visited.contains(id)) {
+                continue;
+            }
+            if (graph.get(id).?.count() == 4) {
+                continue;
+            }
+            break id;
+        } else return error.NotFound;
     }
 
-    const distance = struct {
-        const point = struct { usize, usize };
-        fn f(p1: point, p2: point) usize {
-            return @max(p1.@"0", p2.@"0") - @min(p1.@"0", p2.@"0") + @max(p1.@"1", p2.@"1") - @min(p1.@"1", p2.@"1");
-        }
-    }.f;
+    const id_b = id_next;
 
-    for (0..graph.count()) |x| {
-        for (0..graph.count()) |y| {
-            if (distance(.{ x, y }, .{ 47, 30 }) != 29) {
-                continue;
+    std.debug.print("A = {d}, B = {d}, L = {d}\n", .{ id_a, id_b, visited.count() });
+
+    // Now calculate every points Hamilton distance to A and B.
+    var to_a_dists = try calcDist(allocator, id_a, graph);
+    defer to_a_dists.deinit(allocator);
+
+    var to_b_dists = try calcDist(allocator, id_b, graph);
+    defer to_b_dists.deinit(allocator);
+
+    const l = visited.count();
+
+    const axis1 = calcPointer(to_a_dists.get(1).?, to_b_dists.get(1).?, l);
+    const axis2 = calcPointer(to_a_dists.get(2).?, to_b_dists.get(2).?, l);
+    const axis3 = calcPointer(to_a_dists.get(3).?, to_b_dists.get(3).?, l);
+    const axis2026 = calcPointer(to_a_dists.get(2026).?, to_b_dists.get(2026).?, l);
+
+    std.debug.print("1 = {any}, 2 = {any}, 3 = {any} 2026 = {any}\n", .{ axis1, axis2, axis3, axis2026 });
+}
+
+fn calcDist(allocator: std.mem.Allocator, id: usize, graph: Graph) !std.AutoHashMapUnmanaged(u64, usize) {
+    var dists: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+    var wl: std.ArrayList(u64) = .empty;
+    defer wl.deinit(allocator);
+    try wl.append(allocator, id);
+    var dist: usize = 0;
+    while (wl.items.len != 0) {
+        var new_wl: std.ArrayList(u64) = .empty;
+        defer new_wl.deinit(allocator);
+        for (wl.items) |src| {
+            try dists.put(allocator, src, dist);
+            var sit = graph.get(src).?.iterator();
+            while (sit.next()) |e| {
+                const dst = e.key_ptr.*;
+                if (dists.contains(dst)) continue;
+                if (std.mem.findScalar(usize, new_wl.items, dst) != null) continue;
+                try new_wl.append(allocator, dst);
             }
-            if (distance(.{ x, y }, .{ 29, 59 }) != 18) {
-                continue;
-            }
-            if (distance(.{ x, y }, .{ 56, 35 }) != 33) {
-                continue;
-            }
-            std.debug.print("{d}, {d}\n", .{ x, y });
         }
+        wl.clearAndFree(allocator);
+        try wl.appendSlice(allocator, new_wl.items);
+        dist += 1;
     }
+    return dists;
+}
+
+const Pointer = struct { x: usize, y: usize };
+
+fn calcPointer(da: usize, db: usize, l: usize) Pointer {
+    return .{
+        .x = (da + l - db) / 2,
+        .y = (da + db - l) / 2,
+    };
 }
