@@ -16,6 +16,41 @@ const Instruction = union(enum) {
 
     const Result = struct { key: []const u8, point: Point };
 
+    pub fn eval(self: Self, known_points: KnownPoints) ?Result {
+        switch (self) {
+            .exact => |v| {
+                return .{ .key = v.this, .point = v.point };
+            },
+            .relative => |v| {
+                if (known_points.get(v.key)) |base| {
+                    return .{ .key = v.this, .point = .{ .x = @intCast(@as(i128, base.x) + v.dx), .y = @intCast(@as(i128, base.y) + v.dy) } };
+                }
+                if (known_points.get(v.this)) |base| {
+                    return .{ .key = v.key, .point = .{ .x = @intCast(@as(i128, base.x) - v.dx), .y = @intCast(@as(i128, base.y) - v.dy) } };
+                }
+                return null;
+            },
+            .between => |v| {
+                if (known_points.get(v.key1)) |p1| {
+                    if (known_points.get(v.key2)) |p2| {
+                        return .{ .key = v.this, .point = .{ .x = (p1.x + p2.x) / 2, .y = (p1.y + p2.y) / 2 } };
+                    }
+                }
+                if (known_points.get(v.this)) |p0| {
+                    if (known_points.get(v.key1)) |p1| {
+                        return .{ .key = v.key2, .point = .{ .x = 2 * p0.x - p1.x, .y = 2 * p0.y - p1.y } };
+                    }
+                }
+                if (known_points.get(v.this)) |p0| {
+                    if (known_points.get(v.key2)) |p2| {
+                        return .{ .key = v.key1, .point = .{ .x = 2 * p0.x - p2.x, .y = 2 * p0.y - p2.y } };
+                    }
+                }
+                return null;
+            },
+        }
+    }
+
     pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .exact => |v| {
@@ -54,22 +89,6 @@ const Instructions = struct {
     }
 };
 
-extern "c" fn dgelsy_(
-    m: *const c_int,
-    n: *const c_int,
-    nrhs: *const c_int,
-    a: [*]f64,
-    lda: *const c_int,
-    b: [*]f64,
-    ldb: *const c_int,
-    jpvt: [*]c_int,
-    rcond: *const f64,
-    rank: *c_int,
-    work: [*]f64,
-    lwork: *const c_int,
-    info: *c_int,
-) void;
-
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const allocator = init.gpa;
@@ -80,114 +99,21 @@ pub fn main(init: std.process.Init) !void {
     var instructions = try getInstructions(allocator, io, file);
     defer instructions.deinit(allocator);
 
-    var known_values = try solveWithLapack(allocator, instructions);
+    var known_values: KnownPoints = .empty;
     defer known_values.deinit(allocator);
+
+    var size: usize = 1;
+    while (size != known_values.count()) {
+        size = known_values.count();
+        for (instructions.inner.items) |inst| {
+            if (inst.eval(known_values)) |res| {
+                try known_values.put(allocator, res.key, res.point);
+            }
+        }
+    }
 
     std.debug.print("{any}\n", .{known_values.get("SHOVEL").?});
     std.debug.print("{any}\n", .{known_values.get("X").?});
-}
-
-fn solveWithLapack(allocator: std.mem.Allocator, instructions: Instructions) !KnownPoints {
-    var var_names: std.StringArrayHashMapUnmanaged(void) = .empty;
-    defer var_names.deinit(allocator);
-
-    for (instructions.inner.items) |inst| {
-        switch (inst) {
-            .exact => |v| _ = try var_names.getOrPut(allocator, v.this),
-            .relative => |v| {
-                _ = try var_names.getOrPut(allocator, v.this);
-                _ = try var_names.getOrPut(allocator, v.key);
-            },
-            .between => |v| {
-                _ = try var_names.getOrPut(allocator, v.this);
-                _ = try var_names.getOrPut(allocator, v.key1);
-                _ = try var_names.getOrPut(allocator, v.key2);
-            },
-        }
-    }
-
-    const m: usize = instructions.inner.items.len;
-    const n: usize = var_names.count();
-    const nrhs: usize = 2;
-    const ldb: usize = @max(m, n);
-
-    const a = try allocator.alloc(f64, m * n);
-    defer allocator.free(a);
-    @memset(a, 0);
-
-    const b = try allocator.alloc(f64, ldb * nrhs);
-    defer allocator.free(b);
-    @memset(b, 0);
-
-    // Build column-major A and B for A * X = B
-    for (instructions.inner.items, 0..) |inst, row| {
-        switch (inst) {
-            .exact => |v| {
-                const c0 = var_names.getIndex(v.this).?;
-                a[row + c0 * m] += 1;
-                b[row] = @floatFromInt(v.point.x);
-                b[row + ldb] = @floatFromInt(v.point.y);
-            },
-            .relative => |v| {
-                const c0 = var_names.getIndex(v.this).?;
-                const c1 = var_names.getIndex(v.key).?;
-                a[row + c0 * m] += 1;
-                a[row + c1 * m] -= 1;
-                b[row] = @floatFromInt(v.dx);
-                b[row + ldb] = @floatFromInt(v.dy);
-            },
-            .between => |v| {
-                const c0 = var_names.getIndex(v.this).?;
-                const c1 = var_names.getIndex(v.key1).?;
-                const c2 = var_names.getIndex(v.key2).?;
-                a[row + c0 * m] += 2;
-                a[row + c1 * m] -= 1;
-                a[row + c2 * m] -= 1;
-            },
-        }
-    }
-
-    const jpvt = try allocator.alloc(c_int, n);
-    defer allocator.free(jpvt);
-    @memset(jpvt, 0);
-
-    const m_c: c_int = @intCast(m);
-    const n_c: c_int = @intCast(n);
-    const nrhs_c: c_int = @intCast(nrhs);
-    const lda_c: c_int = m_c;
-    const ldb_c: c_int = @intCast(ldb);
-    const rcond: f64 = 1e-12;
-    var rank: c_int = 0;
-    var info: c_int = 0;
-
-    // Workspace query
-    var work_query: [1]f64 = undefined;
-    var lwork: c_int = -1;
-    dgelsy_(&m_c, &n_c, &nrhs_c, a.ptr, &lda_c, b.ptr, &ldb_c, jpvt.ptr, &rcond, &rank, &work_query, &lwork, &info);
-    if (info != 0) return error.LapackFailed;
-
-    lwork = @intFromFloat(work_query[0]);
-    const work = try allocator.alloc(f64, @intCast(lwork));
-    defer allocator.free(work);
-
-    dgelsy_(&m_c, &n_c, &nrhs_c, a.ptr, &lda_c, b.ptr, &ldb_c, jpvt.ptr, &rcond, &rank, work.ptr, &lwork, &info);
-    if (info != 0) return error.LapackFailed;
-
-    var known_values: KnownPoints = .empty;
-    errdefer known_values.deinit(allocator);
-
-    for (var_names.keys(), 0..) |name, col| {
-        const rx = @round(b[col]);
-        const ry = @round(b[col + ldb]);
-        if (rx >= 0 and ry >= 0) {
-            try known_values.put(allocator, name, .{
-                .x = @intFromFloat(rx),
-                .y = @intFromFloat(ry),
-            });
-        }
-    }
-
-    return known_values;
 }
 
 fn getInstructions(allocator: std.mem.Allocator, io: std.Io, file: std.Io.File) !Instructions {
